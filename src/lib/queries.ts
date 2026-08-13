@@ -445,17 +445,61 @@ export function getNeighbourhood(customerId: string, depth: Depth = 2, limit = 2
 /* Q11 — Ring subgraph (visualise one detected ring)                          */
 /* -------------------------------------------------------------------------- */
 
-const RING_SUBGRAPH = `
-MATCH (shared {label: $sharedValue})<-[:USED_DEVICE|LOGGED_IN_FROM|LIVES_AT|HAS_PHONE]-(c:Customer)
-WITH shared, collect(DISTINCT c) AS members
+/**
+ * A node label cannot be parameterised either, and matching on `label` alone
+ * would force a scan of every identifier node. Keeping one statement per label
+ * lets each use its own `label` index — same lookup-not-concatenation pattern
+ * as the depth queries above.
+ */
+const RING_SUBGRAPH_DEVICE = `
+MATCH (shared:Device {label: $sharedValue})<-[:USED_DEVICE]-(c:Customer)
+WITH collect(DISTINCT c) AS members
 UNWIND members AS m
 MATCH path = (m)-[:OWNS|USED_DEVICE|LOGGED_IN_FROM|LIVES_AT|HAS_PHONE]->(x)
 RETURN path
 LIMIT $limit
 `;
 
-export function getRingSubgraph(sharedValue: string, limit = 200) {
-  return read<{ path: GraphPath }>(RING_SUBGRAPH, { sharedValue, limit });
+const RING_SUBGRAPH_IP = `
+MATCH (shared:IpAddress {label: $sharedValue})<-[:LOGGED_IN_FROM]-(c:Customer)
+WITH collect(DISTINCT c) AS members
+UNWIND members AS m
+MATCH path = (m)-[:OWNS|USED_DEVICE|LOGGED_IN_FROM|LIVES_AT|HAS_PHONE]->(x)
+RETURN path
+LIMIT $limit
+`;
+
+const RING_SUBGRAPH_ADDRESS = `
+MATCH (shared:Address {label: $sharedValue})<-[:LIVES_AT]-(c:Customer)
+WITH collect(DISTINCT c) AS members
+UNWIND members AS m
+MATCH path = (m)-[:OWNS|USED_DEVICE|LOGGED_IN_FROM|LIVES_AT|HAS_PHONE]->(x)
+RETURN path
+LIMIT $limit
+`;
+
+const RING_SUBGRAPH_PHONE = `
+MATCH (shared:PhoneNumber {label: $sharedValue})<-[:HAS_PHONE]-(c:Customer)
+WITH collect(DISTINCT c) AS members
+UNWIND members AS m
+MATCH path = (m)-[:OWNS|USED_DEVICE|LOGGED_IN_FROM|LIVES_AT|HAS_PHONE]->(x)
+RETURN path
+LIMIT $limit
+`;
+
+const RING_SUBGRAPH_BY_KIND: Record<string, string> = {
+  Device: RING_SUBGRAPH_DEVICE,
+  IpAddress: RING_SUBGRAPH_IP,
+  Address: RING_SUBGRAPH_ADDRESS,
+  PhoneNumber: RING_SUBGRAPH_PHONE,
+};
+
+export function getRingSubgraph(sharedKind: string, sharedValue: string, limit = 200) {
+  const cypher = RING_SUBGRAPH_BY_KIND[sharedKind];
+  // An unknown label is a bad request, not a database problem — return nothing
+  // rather than guessing at a query.
+  if (!cypher) return Promise.resolve<{ path: GraphPath }[]>([]);
+  return read<{ path: GraphPath }>(cypher, { sharedValue, limit });
 }
 
 /* -------------------------------------------------------------------------- */

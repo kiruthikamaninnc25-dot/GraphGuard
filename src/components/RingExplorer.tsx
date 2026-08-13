@@ -35,9 +35,11 @@ export default function RingExplorer({ rings }: Props) {
     setLoading(true);
     setError(null);
 
-    fetch(`/api/rings/subgraph?shared=${encodeURIComponent(selected.sharedValue)}`, {
-      signal: controller.signal,
-    })
+    fetch(
+      `/api/rings/subgraph?kind=${encodeURIComponent(selected.sharedKind)}` +
+        `&shared=${encodeURIComponent(selected.sharedValue)}`,
+      { signal: controller.signal },
+    )
       .then(async (response) => {
         const body = await response.json();
         if (!response.ok) throw Object.assign(new Error(body.error), { hint: body.hint });
