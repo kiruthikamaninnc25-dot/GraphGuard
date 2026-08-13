@@ -1,0 +1,32 @@
+{
+  "name": "graphguard",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Fraud-ring detection console backed by CognoDB (openCypher over Bolt).",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "next lint",
+    "seed": "tsx scripts/seed.ts",
+    "seed:reset": "tsx scripts/seed.ts --reset",
+    "verify": "tsx scripts/verify.ts"
+  },
+  "dependencies": {
+    "neo4j-driver": "^5.28.1",
+    "next": "^15.3.1",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.1",
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "dotenv": "^16.5.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.3"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
