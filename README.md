@@ -10,7 +10,7 @@ lets an analyst look for those shapes directly.
 
 - **Live demo:** <https://graph-guard-five.vercel.app>
 - **Source:** <https://github.com/kiruthikamaninnc25-dot/GraphGuard>
-- **Screen recording:** _add your Loom/YouTube link here_
+- **Screen recording:** <https://www.loom.com/share/83194bb9bf1a43f5b1d04001c5bc58af>
 
 The demo runs against a live CognoDB free-tier (c0) instance. It is a small burstable box, so the
 first request after an idle period may take a moment to warm up; the connection banner at the top of
