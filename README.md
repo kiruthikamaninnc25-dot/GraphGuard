@@ -79,13 +79,20 @@ the graph it means adding one name to the alternation.
 returns to its origin after *some* number of hops:
 
 ```cypher
-MATCH cycle = (start)-[:SENT|RECEIVED_BY*4..8]->(start)
+MATCH outward = (start)-[:SENT|RECEIVED_BY*2..6]->(last:Account)
+MATCH closing = (last)-[:SENT]->(:Transaction)-[:RECEIVED_BY]->(start)
 ```
 
 The relational equivalent is a recursive CTE that has to carry its own visited-set to avoid looping
 forever, cannot use an index for the recursive step, and degrades sharply as depth grows. A graph
 engine walks adjacency lists — cost is proportional to the neighbourhood actually visited, not to the
 size of the transaction table.
+
+The loop is written as an open walk plus one explicit closing hop rather than the more obvious
+`(start)-[*4..8]->(start)`, because CognoDB's variable-length expansion enforces node uniqueness: a
+path may not revisit a node, which is exactly what returning to `start` requires. The traversal is
+still variable-length and the cycle length is still unknown in advance. See
+[§4](#4-the-queries-explained) for the full query.
 
 **Shortest path is not expressible at all.** "How are these two customers connected?" does not say
 what kind of link to look for. `shortestPath()` over an alternation of seven relationship types is one
@@ -204,22 +211,38 @@ device *and* a phone is not.
 ```cypher
 MATCH (c:Customer)-[:OWNS]->(start:Account)
 WHERE c.riskScore >= $minRisk
-WITH start ORDER BY start.id LIMIT $seedAccounts
-MATCH cycle = (start)-[:SENT|RECEIVED_BY*4..8]->(start)
-WITH cycle, [n IN nodes(cycle) WHERE n:Transaction] AS txns,
-     [n IN nodes(cycle) WHERE n:Account | n.iban] AS accounts
-WHERE size(txns) >= 2
-RETURN cycle AS path, size(txns) AS hops,
-       reduce(s = 0.0, t IN txns | s + t.amount) AS totalAmount, accounts
+WITH start, c.riskScore AS risk
+ORDER BY risk DESC, start.id
+LIMIT $seedAccounts
+
+MATCH outward = (start)-[:SENT|RECEIVED_BY*2..6]->(last:Account)
+WHERE last <> start
+MATCH closing = (last)-[:SENT]->(closeTx:Transaction)-[:RECEIVED_BY]->(start)
+
+WITH start, outward, closing, closeTx,
+     [n IN nodes(outward) WHERE n:Transaction] AS txns,
+     [n IN nodes(outward) WHERE n:Account] AS accountNodes
+WHERE ALL(a IN accountNodes WHERE start.id <= a.id)
+
+RETURN outward AS path, closing AS closingPath,
+       size(txns) + 1 AS hops,
+       reduce(s = closeTx.amount, t IN txns | s + t.amount) AS totalAmount,
+       [a IN accountNodes | a.iban] AS accounts
 ORDER BY totalAmount DESC
 LIMIT $limit
 ```
 
 **This is the query a relational database finds genuinely hard.** The number of joins depends on the
 cycle length, which is unknown before the query runs. The SQL version is a recursive CTE carrying an
-array of visited accounts to avoid looping forever. Here the cycle is literally the shape of the
-pattern: start at an account, follow `SENT`/`RECEIVED_BY` some number of times, arrive back at the
-same variable.
+array of visited accounts to avoid looping forever. Here the cycle is the shape of the pattern.
+
+**One CognoDB detail shapes how it is written.** Its variable-length expansion enforces node
+uniqueness — a path may never revisit a node it has already visited — so the natural spelling,
+`(start)-[*4..8]->(start)`, can never match: returning to `start` is precisely what it forbids. The
+loop is therefore an open variable-length walk to some other account, closed by one explicit hop back
+to the origin. The traversal is still variable-length; only the final hop is spelled out. The
+`ALL(a IN accountNodes WHERE start.id <= a.id)` filter keeps one canonical rotation, so a loop found
+from three different starting accounts is reported once rather than three times.
 
 The start set is bounded (`$seedAccounts` highest-risk accounts) so the traversal stays comfortably
 inside the free tier's CPU budget.
@@ -232,18 +255,18 @@ inside the free tier's CPU budget.
 MATCH (a1:Account)-[:SENT]->(t1:Transaction)-[:RECEIVED_BY]->(a2:Account)
 WHERE t1.amount >= $minAmount
 MATCH (a2)-[:SENT]->(t2:Transaction)-[:RECEIVED_BY]->(a3:Account)
-WHERE t2.timestamp > t1.timestamp
-  AND t2.timestamp <= t1.timestamp + duration({hours: $windowHours})
+WHERE t2.timestamp.epochSeconds > t1.timestamp.epochSeconds
+  AND t2.timestamp.epochSeconds <= t1.timestamp.epochSeconds + $windowHours * 3600
   AND t2.amount >= t1.amount * $retention
 MATCH (a3)-[:SENT]->(t3:Transaction)-[:RECEIVED_BY]->(a4:Account)
-WHERE t3.timestamp > t2.timestamp
-  AND t3.timestamp <= t2.timestamp + duration({hours: $windowHours})
+WHERE t3.timestamp.epochSeconds > t2.timestamp.epochSeconds
+  AND t3.timestamp.epochSeconds <= t2.timestamp.epochSeconds + $windowHours * 3600
   AND t3.amount >= t2.amount * $retention
   AND a1 <> a3 AND a2 <> a4 AND a1 <> a4
 RETURN a1.iban AS origin, a2.iban AS hop1, a3.iban AS hop2, a4.iban AS destination,
        [t1.amount, t2.amount, t3.amount] AS amounts,
        t3.amount / t1.amount AS retained,
-       duration.between(t1.timestamp, t3.timestamp).hours AS elapsedHours
+       (t3.timestamp.epochSeconds - t1.timestamp.epochSeconds) / 3600 AS elapsedHours
 ORDER BY t1.amount DESC
 LIMIT $limit
 ```
@@ -252,6 +275,12 @@ The difficulty here is not the joins — it is that **every predicate compares a
 in the chain**: each hop must happen after the last one, within a window, and must retain a proportion
 of the previous amount. In SQL that is six self-joins carrying inter-row temporal and arithmetic
 conditions. The mule's cut falls out of the data as `retained`.
+
+The time window is expressed in `epochSeconds` rather than the more idiomatic
+`t1.timestamp + duration({hours: $windowHours})` because CognoDB's duration arithmetic returns the
+datetime unchanged, which would make the window predicate contradict the ordering predicate and match
+nothing. `duration.between(...)` is likewise unavailable, so elapsed time is arithmetic on epoch
+seconds. See [§9](#9-engineering-notes) for the full list of engine differences.
 
 ### Q9 — Shortest path between two customers · *no relational equivalent*
 
@@ -492,9 +521,31 @@ answers again.
 `disableLosslessIntegers` so counts arrive as numbers. Components deal only with plain objects.
 
 **The visualiser has no dependencies.** `GraphCanvas.tsx` implements repulsion, edge springs and
-gravity in about 120 lines of SVG. Initial positions come from a golden-angle spiral seeded by node
-index rather than `Math.random`, so server and client agree and layouts are reproducible. The
-simulation cools down and stops rather than running forever.
+gravity in about 120 lines of SVG. Initial positions are seeded by node index rather than
+`Math.random`, so server and client agree and layouts are reproducible: small graphs are seeded around
+a circle, which lets a money cycle settle into a legible loop, and larger ones onto a golden-angle
+spiral, which spreads a dense neighbourhood evenly. The simulation cools down and stops rather than
+running forever, then rescales node positions to fill the canvas — the forces reach equilibrium at a
+cloud size set by the node count, not by the viewport, so without that step a five-node cycle renders
+as a dot in the middle of an empty panel. Positions are rescaled rather than zoomed so that circles
+and labels keep their designed size.
+
+### CognoDB is not quite Neo4j
+
+CognoDB speaks openCypher over Bolt and works with the official driver, but three differences in
+temporal and traversal behaviour affected real queries here. Each was found by probing the live
+instance, and `npm run verify` guards against regressions by asserting that every query returns rows.
+
+| Behaviour | Neo4j | CognoDB | What this codebase does |
+| --- | --- | --- | --- |
+| `toString(date)` | `"2019-08-20"` | `"{2019 8 20}"` | Return the temporal itself and let the driver convert it — `toPlain()` already emits ISO strings. |
+| `datetime + duration({hours: n})` | shifted datetime | returns the datetime **unchanged**, no error | Compare `.epochSeconds` arithmetic instead. |
+| `duration.between(a, b).hours` | duration component | errors: *unknown duration property* | Subtract `.epochSeconds` and divide. |
+| `(a)-[*4..8]->(a)` | matches cycles | never matches — expansion enforces node uniqueness | Open variable-length walk plus one explicit closing hop. |
+
+The silent ones are the dangerous ones: duration addition returning its input made the layering-chain
+window predicate contradict its own ordering predicate, so the query returned zero rows and looked
+merely like a quiet dataset rather than a broken query.
 
 **The seed data is deterministic.** A fixed-seed mulberry32 PRNG and a fixed date anchor mean the same
 dataset is generated on every machine — screenshots stay accurate and the planted fraud patterns are
