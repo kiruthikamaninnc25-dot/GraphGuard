@@ -85,7 +85,10 @@ export interface RingRow {
 }
 
 export interface CycleRow {
+  /** The outward walk, from the origin account to the last account in the loop. */
   path: GraphPath;
+  /** The single hop that closes the loop back to the origin. */
+  closingPath: GraphPath;
   hops: number;
   totalAmount: number;
   accounts: string[];
@@ -177,7 +180,7 @@ MATCH (c:Customer {id: $customerId})
 OPTIONAL MATCH (c)-[:OWNS]->(a:Account)
 WITH c, [x IN collect(DISTINCT {
            id: a.id, iban: a.iban, type: a.type, status: a.status,
-           balance: a.balance, openedAt: toString(a.openedAt)
+           balance: a.balance, openedAt: a.openedAt
          }) WHERE x.id IS NOT NULL] AS accounts
 
 OPTIONAL MATCH (c)-[r:USED_DEVICE|LOGGED_IN_FROM|LIVES_AT|HAS_PHONE]->(x)
@@ -193,7 +196,7 @@ OPTIONAL MATCH (c)-[:OWNS]->(:Account)<-[:RECEIVED_BY]-(inTx:Transaction)
 RETURN {
          id: c.id, name: c.name, email: c.email, country: c.country,
          riskScore: c.riskScore, status: c.status,
-         joinedAt: toString(c.joinedAt), occupation: c.occupation
+         joinedAt: c.joinedAt, occupation: c.occupation
        } AS customer,
        accounts, identifiers, sentCount, sentTotal,
        count(inTx) AS receivedCount,
@@ -280,22 +283,41 @@ export function detectRings(minMembers = 3, limit = 40) {
  * self-joins depends on the cycle length, which is not known in advance, so it
  * becomes a recursive CTE with manual visited-set bookkeeping to avoid
  * infinite loops. Here the cycle is literally the shape of the pattern.
+ *
+ * One engine detail shapes how it is written. CognoDB's variable-length
+ * expansion enforces node uniqueness, so a path may never revisit a node it has
+ * already visited — which means the natural spelling, `(start)-[*4..8]->(start)`,
+ * can never match: returning to `start` is exactly what it forbids. The cycle is
+ * therefore expressed as an open variable-length walk to some other account,
+ * closed by one explicit final hop back to the origin. The traversal is still
+ * variable-length and the cycle length is still unknown in advance; only the
+ * last hop is spelled out.
+ *
+ * `ALL(a IN accountNodes WHERE start.id <= a.id)` keeps one canonical rotation
+ * of each cycle: the same loop found from three different starting accounts
+ * would otherwise be reported three times.
  */
 const MONEY_CYCLES = `
 MATCH (c:Customer)-[:OWNS]->(start:Account)
 WHERE c.riskScore >= $minRisk
-WITH start
-ORDER BY start.id
+WITH start, c.riskScore AS risk
+ORDER BY risk DESC, start.id
 LIMIT $seedAccounts
-MATCH cycle = (start)-[:SENT|RECEIVED_BY*4..8]->(start)
-WITH cycle,
-     [n IN nodes(cycle) WHERE n:Transaction] AS txns,
-     [n IN nodes(cycle) WHERE n:Account | n.iban] AS accounts
-WHERE size(txns) >= 2
-RETURN cycle AS path,
-       size(txns) AS hops,
-       reduce(s = 0.0, t IN txns | s + t.amount) AS totalAmount,
-       accounts
+
+MATCH outward = (start)-[:SENT|RECEIVED_BY*2..6]->(last:Account)
+WHERE last <> start
+MATCH closing = (last)-[:SENT]->(closeTx:Transaction)-[:RECEIVED_BY]->(start)
+
+WITH start, outward, closing, closeTx,
+     [n IN nodes(outward) WHERE n:Transaction] AS txns,
+     [n IN nodes(outward) WHERE n:Account] AS accountNodes
+WHERE ALL(a IN accountNodes WHERE start.id <= a.id)
+
+RETURN outward AS path,
+       closing AS closingPath,
+       size(txns) + 1 AS hops,
+       reduce(s = closeTx.amount, t IN txns | s + t.amount) AS totalAmount,
+       [a IN accountNodes | a.iban] AS accounts
 ORDER BY totalAmount DESC
 LIMIT $limit
 `;
@@ -322,12 +344,12 @@ const MULE_CHAINS = `
 MATCH (a1:Account)-[:SENT]->(t1:Transaction)-[:RECEIVED_BY]->(a2:Account)
 WHERE t1.amount >= $minAmount
 MATCH (a2)-[:SENT]->(t2:Transaction)-[:RECEIVED_BY]->(a3:Account)
-WHERE t2.timestamp > t1.timestamp
-  AND t2.timestamp <= t1.timestamp + duration({hours: $windowHours})
+WHERE t2.timestamp.epochSeconds > t1.timestamp.epochSeconds
+  AND t2.timestamp.epochSeconds <= t1.timestamp.epochSeconds + $windowHours * 3600
   AND t2.amount >= t1.amount * $retention
 MATCH (a3)-[:SENT]->(t3:Transaction)-[:RECEIVED_BY]->(a4:Account)
-WHERE t3.timestamp > t2.timestamp
-  AND t3.timestamp <= t2.timestamp + duration({hours: $windowHours})
+WHERE t3.timestamp.epochSeconds > t2.timestamp.epochSeconds
+  AND t3.timestamp.epochSeconds <= t2.timestamp.epochSeconds + $windowHours * 3600
   AND t3.amount >= t2.amount * $retention
   AND a1 <> a3 AND a2 <> a4 AND a1 <> a4
 MATCH (originCustomer:Customer)-[:OWNS]->(a1)
@@ -337,8 +359,8 @@ RETURN a1.iban AS origin, originCustomer.name AS originCustomer,
        a4.iban AS destination, destCustomer.name AS destinationCustomer,
        [t1.amount, t2.amount, t3.amount] AS amounts,
        t3.amount / t1.amount AS retained,
-       duration.between(t1.timestamp, t3.timestamp).hours AS elapsedHours,
-       toString(t1.timestamp) AS startedAt
+       (t3.timestamp.epochSeconds - t1.timestamp.epochSeconds) / 3600 AS elapsedHours,
+       t1.timestamp AS startedAt
 ORDER BY t1.amount DESC
 LIMIT $limit
 `;
@@ -365,12 +387,12 @@ const STRUCTURING = `
 MATCH (t:Transaction)-[:RECEIVED_BY]->(a:Account)<-[:OWNS]-(c:Customer)
 WHERE t.amount <= $threshold
 WITH c, a, count(t) AS depositCount, sum(t.amount) AS total,
-     min(t.timestamp) AS firstSeen, max(t.timestamp) AS lastSeen
+     min(t.timestamp.epochSeconds) AS firstSeen, max(t.timestamp.epochSeconds) AS lastSeen
 WHERE depositCount >= $minCount
 RETURN c.id AS customerId, c.name AS customerName, c.riskScore AS riskScore,
        a.iban AS accountId, depositCount, total,
        total / depositCount AS avgDeposit,
-       duration.between(firstSeen, lastSeen).days AS spanDays
+       (lastSeen - firstSeen) / 86400 AS spanDays
 ORDER BY total DESC
 LIMIT $limit
 `;

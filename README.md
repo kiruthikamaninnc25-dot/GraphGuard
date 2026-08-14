@@ -306,8 +306,6 @@ makes the point nicely: at 2 you mostly see households, at 3+ you see organisati
 
 ## 5. Screenshots
 
-> Replace these placeholders with your own captures before submitting. Put the images in `docs/`.
-
 | | |
 | --- | --- |
 | ![Overview](docs/overview.png) | ![Customer file](docs/customer.png) |

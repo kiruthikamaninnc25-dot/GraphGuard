@@ -14,13 +14,14 @@ export default async function FlowsPage() {
     safe(() => findStructuring(9_500, 6, 20)),
   ]);
 
-  // Each cycle path is merged into its own small subgraph for the viewer.
+  // A cycle arrives as two paths — the outward walk and the hop that closes it.
+  // Merging both gives the viewer one closed loop.
   const cycleViews: CycleView[] = cycles.ok
     ? cycles.data.map((row) => ({
         hops: row.hops,
         totalAmount: row.totalAmount,
         accounts: row.accounts,
-        graph: mergePaths([{ path: row.path }]),
+        graph: mergePaths([{ path: row.path }, { path: row.closingPath }]),
       }))
     : [];
 

@@ -89,10 +89,16 @@ export default function GraphCanvas({
         next.set(node.id, existing);
         return;
       }
-      // Deterministic golden-angle spiral: spreads nodes evenly and gives the
-      // simulation a sane, repeatable starting point.
-      const angle = i * 2.399963;
-      const radius = 30 + (Math.sqrt(i / n) * Math.min(WIDTH, height)) / 2.4;
+      // Small graphs are usually a single path or cycle, and they arrive in
+      // traversal order. Seeding them evenly around one circle keeps neighbours
+      // adjacent, so a money cycle settles into a legible loop instead of a
+      // star with crossed edges. Larger graphs get a deterministic golden-angle
+      // spiral, which spreads a dense neighbourhood evenly.
+      const ring = n <= 16;
+      const angle = ring ? (i / n) * Math.PI * 2 : i * 2.399963;
+      const radius = ring
+        ? Math.min(WIDTH, height) / 3
+        : 30 + (Math.sqrt(i / n) * Math.min(WIDTH, height)) / 2.4;
       next.set(node.id, {
         id: node.id,
         x: WIDTH / 2 + Math.cos(angle) * radius,
@@ -107,6 +113,60 @@ export default function GraphCanvas({
     setZoom(1);
     setPan({ x: 0, y: 0 });
   }, [nodes, height]);
+
+  /* ---------------------------------------------------------------------- */
+  /* Fit to view                                                             */
+  /* ---------------------------------------------------------------------- */
+
+  /**
+   * Spread the settled layout so it fills the canvas.
+   *
+   * The forces reach equilibrium at a cloud size set by the node count, not by
+   * the viewport, so a small cycle settles into a dot in the middle while a
+   * large neighbourhood spills past the edges. This rescales the *positions*
+   * about their centroid rather than changing the zoom: zooming would magnify
+   * the node circles and labels along with the layout, which turns a five-node
+   * cycle into a handful of giant blobs with overlapping text. Moving the nodes
+   * instead keeps every circle and label at its designed size and simply gives
+   * them more room.
+   */
+  const frameLayout = useCallback(() => {
+    const list = [...particles.current.values()];
+    if (list.length === 0) return;
+
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const p of list) {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+    }
+
+    // Padding leaves room for the labels that hang below each node.
+    const PAD = 54;
+    const spanX = Math.max(1, maxX - minX);
+    const spanY = Math.max(1, maxY - minY);
+    // The fit factor cannot overflow the canvas by construction; the upper bound
+    // only guards the degenerate case of a graph whose extent is near zero.
+    const scale = Math.max(
+      0.2,
+      Math.min(8, Math.min((WIDTH - PAD * 2) / spanX, (height - PAD * 2) / spanY)),
+    );
+
+    const fromX = (minX + maxX) / 2;
+    const fromY = (minY + maxY) / 2;
+    for (const p of list) {
+      p.x = WIDTH / 2 + (p.x - fromX) * scale;
+      p.y = height / 2 + (p.y - fromY) * scale;
+    }
+
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+    setTick((t) => t + 1);
+  }, [height]);
 
   /* ---------------------------------------------------------------------- */
   /* Simulation                                                              */
@@ -200,6 +260,7 @@ export default function GraphCanvas({
         frame.current = requestAnimationFrame(step);
       } else {
         frame.current = null;
+        frameLayout();
       }
     };
 
@@ -208,7 +269,7 @@ export default function GraphCanvas({
       if (frame.current !== null) cancelAnimationFrame(frame.current);
       frame.current = null;
     };
-  }, [nodes, edges, height]);
+  }, [nodes, edges, height, frameLayout]);
 
   /* ---------------------------------------------------------------------- */
   /* Interaction                                                             */
@@ -364,13 +425,7 @@ export default function GraphCanvas({
             <button type="button" onClick={() => setZoom((z) => Math.max(0.4, z / 1.3))} aria-label="Zoom out">
               −
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                setZoom(1);
-                setPan({ x: 0, y: 0 });
-              }}
-            >
+            <button type="button" onClick={frameLayout}>
               Reset
             </button>
           </div>
