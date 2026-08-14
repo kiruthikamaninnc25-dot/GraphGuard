@@ -8,8 +8,13 @@ from the same handset, money that leaves an account and quietly returns three tr
 deposits that stop just short of a reporting threshold. GraphGuard stores a bank's book as a graph and
 lets an analyst look for those shapes directly.
 
-- **Live demo:** _add your hosted URL here_
+- **Live demo:** <https://graph-guard-five.vercel.app>
+- **Source:** <https://github.com/kiruthikamaninnc25-dot/GraphGuard>
 - **Screen recording:** _add your Loom/YouTube link here_
+
+The demo runs against a live CognoDB free-tier (c0) instance. It is a small burstable box, so the
+first request after an idle period may take a moment to warm up; the connection banner at the top of
+every page reports the live round-trip time.
 
 ---
 
